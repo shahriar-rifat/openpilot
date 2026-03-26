@@ -13,6 +13,7 @@ from openpilot.tools.longitudinal_maneuvers.maneuversd import Action, Maneuver a
 # thresholds for starting maneuvers
 MAX_SPEED_DEV = 0.7 # deviation in m/s
 MAX_CURV = 0.002 # 500 m radius
+MAX_LAT_ACCEL = 0.3 # m/s²
 MAX_ROLL = 0.08 # 4.56°
 TIMER = 2.0 # sec stable conditions before starting maneuver
 
@@ -23,7 +24,8 @@ class Maneuver(_Maneuver):
   def get_accel(self, v_ego: float, lat_active: bool, curvature: float, roll: float) -> float:
     self._run_completed = False
     # only start maneuver on straight, flat roads
-    ready = abs(v_ego - self.initial_speed) < MAX_SPEED_DEV and lat_active and abs(curvature) < MAX_CURV and abs(roll) < MAX_ROLL
+    lat_accel = abs(curvature) * max(v_ego, 1.0) ** 2
+    ready = abs(v_ego - self.initial_speed) < MAX_SPEED_DEV and lat_active and abs(curvature) < MAX_CURV and lat_accel < MAX_LAT_ACCEL and abs(roll) < MAX_ROLL
     self._ready_cnt = (self._ready_cnt + 1) if ready else max(self._ready_cnt - 1, 0)
 
     if self._ready_cnt > (TIMER / DT_MDL):
@@ -98,6 +100,7 @@ def main():
   maneuvers = iter(MANEUVERS)
   maneuver = None
   complete_cnt = 0
+  starting_holdoff = 0
 
   while True:
     sm.update()
@@ -122,12 +125,14 @@ def main():
       # reset maneuver on steering override or out of range speed
       if sm['carState'].steeringPressed or (maneuver.active and abs(v_ego - maneuver.initial_speed) > MAX_SPEED_DEV):
         maneuver.reset()
+        starting_holdoff = 0
 
       roll = sm['carControl'].orientationNED[0] if len(sm['carControl'].orientationNED) == 3 else 0.0
       accel = maneuver.get_accel(v_ego, sm['carControl'].latActive, curvature, roll)
 
       if maneuver._run_completed:
         complete_cnt = int(1.0 / DT_MDL)
+        starting_holdoff = 0
         alert_msg.alertDebug.alertText1 = 'Complete'
         alert_msg.alertDebug.alertText2 = maneuver.description
       elif maneuver.active:
@@ -140,13 +145,23 @@ def main():
         alert_msg.alertDebug.alertText2 = maneuver.description
       elif not (abs(v_ego - maneuver.initial_speed) < MAX_SPEED_DEV and sm['carControl'].latActive):
         alert_msg.alertDebug.alertText1 = f'Set speed to {maneuver.initial_speed * CV.MS_TO_MPH:0.0f} mph'
-      elif maneuver._ready_cnt > 0:
-        ready_time = max(TIMER - maneuver._ready_cnt * DT_MDL, 0)
-        alert_msg.alertDebug.alertText1 = f'Starting: {int(ready_time) + 1}'
+      elif maneuver._ready_cnt > 0 or starting_holdoff > 0:
+        if maneuver._ready_cnt > 0:
+          starting_holdoff = int(0.5 / DT_MDL)
+          ready_time = max(TIMER - maneuver._ready_cnt * DT_MDL, 0)
+          alert_msg.alertDebug.alertText1 = f'Starting: {int(ready_time) + 1}'
+        else:
+          starting_holdoff -= 1
+          alert_msg.alertDebug.alertText1 = f'Starting: {int(TIMER)}'
         alert_msg.alertDebug.alertText2 = maneuver.description
       else:
-        curv_ok = abs(curvature) < MAX_CURV
-        reason = 'road not straight' if not curv_ok else 'road not flat'
+        lat_accel = abs(curvature) * max(v_ego, 1.0) ** 2
+        if lat_accel >= MAX_LAT_ACCEL:
+          reason = 'accel too high'
+        elif abs(curvature) >= MAX_CURV:
+          reason = 'road not straight'
+        else:
+          reason = 'road not flat'
         alert_msg.alertDebug.alertText1 = f'Waiting: {reason}'
         alert_msg.alertDebug.alertText2 = maneuver.description
     else:
