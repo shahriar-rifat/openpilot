@@ -80,9 +80,10 @@ build/
 !.vscode/launch.json
 !.vscode/extensions.json
 !.vscode/*.code-snippets
-
+.openpilot/
 # agents
 .claude/
 .context/
 PLAN.md
 TASK.md
+.codex

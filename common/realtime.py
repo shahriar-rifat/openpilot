@@ -30,7 +30,10 @@ class Priority:
 
 def set_core_affinity(cores: list[int]) -> None:
   if sys.platform == 'linux' and not PC:
-    os.sched_setaffinity(0, cores)
+    allowed_cores = os.sched_getaffinity(0)
+    valid_cores = [c for c in cores if c in allowed_cores]
+    if valid_cores:
+      os.sched_setaffinity(0, valid_cores)
 
 
 def config_realtime_process(cores: int | list[int], priority: int) -> None:
